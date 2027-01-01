@@ -1,0 +1,187 @@
+{
+  "name": "ROS 2 simulation",
+  "side": "backend",
+  "category": "Robots",
+  "hardware": [
+    "cpu"
+  ],
+  "summary": "Runs a ROS 2 simulator (MuJoCo) on the worker with a URDF spawned in it and your own nodes beside it, once or for a list of scenarios, and records the joint states and, if asked, a rosbag.",
+  "inputs": [
+    {
+      "id": "urdf",
+      "label": "URDF",
+      "type": "files",
+      "formats": [
+        "urdf"
+      ],
+      "help": "The robot's .urdf file (the first one, if several)",
+      "many": true
+    }
+  ],
+  "outputs": [
+    {
+      "id": "states",
+      "label": "Joint states",
+      "type": "items",
+      "formats": [
+        "jsonl",
+        "json"
+      ],
+      "help": "joint_states.jsonl (with Scenarios: <name>.jsonl each, and scenarios.json): one line per state, {t, <joint>: position}, t in seconds of simulation time"
+    },
+    {
+      "id": "log",
+      "label": "Simulator log",
+      "type": "text",
+      "formats": [
+        "log"
+      ],
+      "help": "simulator.log (with Scenarios: <name>.log each): what the simulator, the bridge nodes and the nodes of the Launch setting printed"
+    },
+    {
+      "id": "bags",
+      "label": "Bags",
+      "type": "files",
+      "formats": [
+        "mcap",
+        "yaml"
+      ],
+      "help": "With Record: a rosbag2 folder, rosbag/ (with Scenarios: <name>/ each), holding metadata.yaml and an .mcap file"
+    }
+  ],
+  "params": [
+    {
+      "key": "seconds",
+      "label": "Seconds it runs",
+      "type": "number",
+      "default": 30,
+      "min": 1,
+      "max": 86400,
+      "help": "Of simulation time (each scenario)"
+    },
+    {
+      "key": "launch",
+      "label": "Launch",
+      "type": "text",
+      "default": "",
+      "help": "A command that starts the nodes to evaluate, run in the Setup file's workspace once the robot is spawned and stopped with the run (ros2 launch my_pkg controller.launch.py goal_x:=3.0). The simulator waits, paused, until they are ready. {key} takes the scenario's value. Empty: none"
+    },
+    {
+      "key": "scenarios",
+      "label": "Scenarios",
+      "type": "textarea",
+      "default": "",
+      "help": "One run per line: a name, then key=value pairs (far goal_x=9 goal_y=0 pose=\"0 0 0 3.14\"). seconds, pose, realtime_factor, world, launch and commands replace the setting; every key fills {key} in Launch and Commands. Empty: one run with the settings as they are"
+    },
+    {
+      "key": "sync",
+      "label": "Lockstep",
+      "type": "text",
+      "default": "",
+      "help": "Topics the nodes answer on (/rover/joint_command): the simulator takes a step, then waits for a new message on each before the next, so a run repeats itself exactly and goes as fast as the nodes answer (Real-time factor is not used). Empty: the simulator runs by the clock"
+    },
+    {
+      "key": "sync_steps",
+      "label": "Lockstep: steps per cycle",
+      "type": "number",
+      "default": 1,
+      "min": 1,
+      "max": 1000,
+      "help": "One step is 0.02 s of simulation: as many as make the period at which the nodes answer"
+    },
+    {
+      "key": "sync_timeout",
+      "label": "Lockstep: timeout (s)",
+      "type": "number",
+      "default": 1,
+      "min": 0.01,
+      "max": 600,
+      "help": "How long a step waits for its answer before going on without it; the log and the result count such steps"
+    },
+    {
+      "key": "record",
+      "label": "Record (rosbag)",
+      "type": "text",
+      "default": "",
+      "help": "Topics to record with ros2 bag record, with the simulation's time: all, or names (/rover/cmd_vel /rover/ground_truth /clock). Empty: no bag"
+    },
+    {
+      "key": "settle",
+      "label": "Quiet time before the start (s)",
+      "type": "number",
+      "default": 2,
+      "min": 0,
+      "max": 120,
+      "help": "The simulator starts paused and plays once the ROS graph (nodes, topics, publishers, subscribers) has not changed for this long, and the recorder listens to its topics. Longer for nodes that start slowly"
+    },
+    {
+      "key": "commands",
+      "label": "Commands",
+      "type": "textarea",
+      "default": "",
+      "help": "One joint per line: its name and a value, held for the whole run (arm_joint 0.01). The value is a velocity, a position or an effort, as the joint's command_interface in the URDF's <ros2_control> says. Empty: no commands are sent"
+    },
+    {
+      "key": "name",
+      "label": "Entity name",
+      "type": "text",
+      "default": "robot",
+      "help": "The robot's name in the simulator"
+    },
+    {
+      "key": "pose",
+      "label": "Pose",
+      "type": "text",
+      "default": "0 0 0 0",
+      "help": "Where the robot is spawned: x y z (m) and yaw (rad)"
+    },
+    {
+      "key": "realtime_factor",
+      "label": "Real-time factor",
+      "type": "number",
+      "default": 1,
+      "min": 0.01,
+      "max": 100
+    },
+    {
+      "key": "world",
+      "label": "World file",
+      "type": "text",
+      "default": "",
+      "help": "A world file on the worker; empty: the simulator's flat floor"
+    },
+    {
+      "key": "rate",
+      "label": "Joint states per second",
+      "type": "number",
+      "default": 30,
+      "min": 1,
+      "max": 200,
+      "help": "At most this many are recorded, per second of simulation time"
+    },
+    {
+      "key": "live_rate",
+      "label": "Live states per second",
+      "type": "number",
+      "default": 5,
+      "min": 0.1,
+      "max": 200,
+      "help": "Of the recorded states, how many go live to the views"
+    },
+    {
+      "key": "domain_id",
+      "label": "ROS domain ID",
+      "type": "number",
+      "default": 0,
+      "min": 0,
+      "max": 232
+    },
+    {
+      "key": "setup",
+      "label": "Setup file",
+      "type": "text",
+      "default": "~/ros2_ws/install/setup.bash",
+      "help": "The setup.bash of the ROS 2 workspace on the worker that has esasim_ros2_sim, the simulator and the nodes of the Launch setting"
+    }
+  ]
+}

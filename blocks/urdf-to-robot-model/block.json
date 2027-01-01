@@ -1,0 +1,41 @@
+{
+  "name": "URDF to robot model",
+  "side": "backend",
+  "category": "Robots",
+  "hardware": [
+    "cpu"
+  ],
+  "summary": "Turns a URDF into a robot model the 3D view draws and poses by its joints (esasim.robot/1), with the esasim_ros2_sim packages of the worker's ROS 2 workspace.",
+  "inputs": [
+    {
+      "id": "urdf",
+      "label": "URDF",
+      "type": "files",
+      "formats": [
+        "urdf"
+      ],
+      "help": "One or more .urdf files",
+      "many": true
+    }
+  ],
+  "outputs": [
+    {
+      "id": "model",
+      "label": "Robot model",
+      "type": "files",
+      "formats": [
+        "json"
+      ],
+      "help": "<name>.robot.json (esasim.robot/1) for each URDF"
+    }
+  ],
+  "params": [
+    {
+      "key": "setup",
+      "label": "Setup file",
+      "type": "text",
+      "default": "~/ros2_ws/install/setup.bash",
+      "help": "The setup.bash of the ROS 2 workspace on the worker that has esasim_ros2_sim"
+    }
+  ]
+}

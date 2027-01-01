@@ -1,0 +1,102 @@
+{
+  "name": "Robot states to 3D scene",
+  "side": "backend",
+  "category": "Simulation",
+  "hardware": [
+    "cpu"
+  ],
+  "summary": "Turns recorded joint states of a robot into a 3D scene that the 3D view replays after the run and Render turns into a video: one run per state file, every link moving.",
+  "inputs": [
+    {
+      "id": "model",
+      "label": "Robot model",
+      "type": "files",
+      "formats": [
+        "json"
+      ],
+      "help": "A .robot.json file (esasim.robot/1), from URDF to robot model"
+    },
+    {
+      "id": "states",
+      "label": "States",
+      "type": "any",
+      "formats": [
+        "jsonl",
+        "json"
+      ],
+      "help": "Recorded states: one .jsonl file per run ({\"t\": seconds, \"<joint>\": value, ...} per line), and scenarios.json if there is one",
+      "many": true
+    },
+    {
+      "id": "results",
+      "label": "Results",
+      "type": "table",
+      "formats": [
+        "csv"
+      ],
+      "help": "Optional: a table with the columns scenario and passed, such as the Results of Evaluate drive to goal",
+      "optional": true
+    }
+  ],
+  "outputs": [
+    {
+      "id": "scene",
+      "label": "Scene",
+      "type": "scene",
+      "formats": [
+        "json",
+        "glb"
+      ],
+      "help": "scene.json (esasim.scene/1), and a GLB file per link that has shapes other than boxes, cylinders and spheres"
+    }
+  ],
+  "params": [
+    {
+      "key": "rate",
+      "label": "Frames per second",
+      "type": "number",
+      "default": 20,
+      "min": 0,
+      "max": 200,
+      "help": "Frames kept per second of the recording (0: every recorded state). Views interpolate between frames."
+    },
+    {
+      "key": "marker",
+      "label": "Marker",
+      "type": "text",
+      "default": "",
+      "help": "A disc on the floor at \"x y\" (metres), such as the goal. {key} takes a scenario's value: {goal_x} {goal_y}. Empty: none."
+    },
+    {
+      "key": "marker_radius",
+      "label": "Marker radius (m)",
+      "type": "number",
+      "default": 0.1,
+      "min": 0.01
+    },
+    {
+      "key": "marker_color",
+      "label": "Marker colour",
+      "type": "text",
+      "default": "#2e9e5b"
+    },
+    {
+      "key": "shapes",
+      "label": "Shapes",
+      "type": "select",
+      "default": "simple shapes",
+      "options": [
+        "simple shapes",
+        "model files"
+      ],
+      "help": "simple shapes: boxes, cylinders and spheres of the robot are drawn by the views themselves, and only meshes go into model files (GLB). model files: everything goes into model files; the 3D view shows a box until each file has arrived from the worker."
+    },
+    {
+      "key": "title",
+      "label": "Title",
+      "type": "text",
+      "default": "",
+      "help": "Empty: the robot's name"
+    }
+  ]
+}

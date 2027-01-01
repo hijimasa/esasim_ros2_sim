@@ -1,0 +1,93 @@
+{
+  "name": "Evaluate drive to goal",
+  "side": "backend",
+  "category": "Robots",
+  "hardware": [
+    "cpu"
+  ],
+  "summary": "Judges recorded drives of a mobile robot: did it arrive at the goal, in time and upright; one row per scenario, with the numbers and the paths.",
+  "inputs": [
+    {
+      "id": "states",
+      "label": "Joint states",
+      "type": "items",
+      "formats": [
+        "jsonl",
+        "json"
+      ],
+      "help": "The .jsonl recordings of a ROS 2 simulation block, and its scenarios.json",
+      "many": true
+    }
+  ],
+  "outputs": [
+    {
+      "id": "metrics",
+      "label": "Metrics",
+      "type": "metrics",
+      "formats": [
+        "json"
+      ],
+      "help": "metrics.json: passed and the numbers of the drive, or of all the scenarios"
+    },
+    {
+      "id": "results",
+      "label": "Results",
+      "type": "table",
+      "formats": [
+        "csv"
+      ],
+      "help": "results.csv: one row per drive"
+    },
+    {
+      "id": "path",
+      "label": "Paths",
+      "type": "table",
+      "formats": [
+        "csv"
+      ],
+      "help": "path.csv: scenario, t, x, y, yaw, distance_to_goal, tilt_deg"
+    }
+  ],
+  "params": [
+    {
+      "key": "goal",
+      "label": "Goal",
+      "type": "text",
+      "default": "1 0",
+      "help": "x y (m); with scenarios, their values by name: {goal_x} {goal_y}"
+    },
+    {
+      "key": "tolerance",
+      "label": "Tolerance (m)",
+      "type": "number",
+      "default": 0.1,
+      "min": 0.001,
+      "max": 100
+    },
+    {
+      "key": "time_limit",
+      "label": "Time limit (s)",
+      "type": "number",
+      "default": 0,
+      "min": 0,
+      "max": 86400,
+      "help": "Of simulation time, from when the robot first moves; 0: none"
+    },
+    {
+      "key": "max_tilt",
+      "label": "Largest tilt (degrees)",
+      "type": "number",
+      "default": 0,
+      "min": 0,
+      "max": 180,
+      "help": "0: not checked"
+    },
+    {
+      "key": "fail_run",
+      "label": "Fail the run",
+      "type": "bool",
+      "default": false,
+      "help": "When a check is not met"
+    }
+  ]
+}

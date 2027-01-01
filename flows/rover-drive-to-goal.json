@@ -1,0 +1,42 @@
+{
+  "name": "Rover: drive to goal (scenarios)",
+  "description": "A rover's go-to-goal controller run in five scenarios (goals and start poses) in a ROS 2 simulator on the worker, then judged, one row per scenario.",
+  "graph": {
+    "nodes": [
+      {"id": "urdf", "type": "project-assets", "title": "URDF", "params": {"files": "robots/rover.urdf"}},
+      {"id": "sim", "type": "ws-ros-2-simulation", "params": {
+        "seconds": 25,
+        "launch": "ros2 launch esasim_ros2_sim_examples rover_go_to_goal.launch.py goal_x:={goal_x} goal_y:={goal_y}",
+        "scenarios": "near      goal_x=1  goal_y=0\ndiagonal  goal_x=3  goal_y=2\nbehind    goal_x=-2 goal_y=1\nturned    goal_x=3  goal_y=2 pose=\"0 0 0 3.14\"\nfar       goal_x=9  goal_y=0",
+        "sync": "/rover/joint_command",
+        "record": "/clock /rover/cmd_vel /rover/ground_truth /rover/joint_states /rover/joint_command",
+        "name": "rover",
+        "setup": "~/ros2_ws/install/setup.bash"}},
+      {"id": "eval", "type": "ws-evaluate-drive-to-goal", "params": {"goal": "{goal_x} {goal_y}", "tolerance": 0.1, "time_limit": 15, "max_tilt": 10}},
+      {"id": "numbers", "type": "gauge-view", "title": "Summary", "params": {"fields": "passed,scenarios,scenarios_passed,mean_time_to_goal_s,longest_time_to_goal_s,worst_final_distance_m", "style": "number", "decimals": 2}},
+      {"id": "table", "type": "table-view", "title": "Scenarios"},
+      {"id": "times", "type": "chart", "title": "Time to goal", "params": {"kind": "bars", "x": "scenario", "y": "time_to_goal_s", "title": "Time to the goal (s)"}},
+      {"id": "paths", "type": "chart", "title": "Paths", "params": {"kind": "points", "x": "x", "y": "y", "title": "Paths (m)"}},
+      {"id": "model", "type": "ws-urdf-to-robot-model", "title": "Robot model"},
+      {"id": "replay", "type": "ws-robot-states-to-3d-scene", "title": "Replay scene", "params": {"rate": 20, "marker": "{goal_x} {goal_y}", "title": "Rover: drive to goal"}},
+      {"id": "view3d", "type": "viewer-3d", "title": "Replay (3D)", "params": {"environment": "studio"}},
+      {"id": "render", "type": "render", "title": "Render", "params": {"engine": "built-in", "runs": "all", "width": 640, "height": 360, "fps": 10, "speed": 2, "camera": "follow", "camera_target": "rover", "camera_distance": 3, "quality": "preview", "background": "studio", "frames_format": "jpg", "video": "mp4"}},
+      {"id": "video", "type": "video-view", "title": "Replay (video)"}
+    ],
+    "edges": [
+      {"from": {"node": "urdf", "port": "files"}, "to": {"node": "sim", "port": "urdf"}},
+      {"from": {"node": "sim", "port": "states"}, "to": {"node": "eval", "port": "states"}},
+      {"from": {"node": "eval", "port": "metrics"}, "to": {"node": "numbers", "port": "data"}},
+      {"from": {"node": "eval", "port": "results"}, "to": {"node": "table", "port": "data"}},
+      {"from": {"node": "eval", "port": "results"}, "to": {"node": "times", "port": "data"}},
+      {"from": {"node": "eval", "port": "path"}, "to": {"node": "paths", "port": "data"}},
+      {"from": {"node": "urdf", "port": "files"}, "to": {"node": "model", "port": "urdf"}},
+      {"from": {"node": "model", "port": "model"}, "to": {"node": "replay", "port": "model"}},
+      {"from": {"node": "sim", "port": "states"}, "to": {"node": "replay", "port": "states"}},
+      {"from": {"node": "eval", "port": "results"}, "to": {"node": "replay", "port": "results"}},
+      {"from": {"node": "replay", "port": "scene"}, "to": {"node": "view3d", "port": "scene"}},
+      {"from": {"node": "replay", "port": "scene"}, "to": {"node": "render", "port": "scene"}},
+      {"from": {"node": "render", "port": "video"}, "to": {"node": "video", "port": "videos"}}
+    ]
+  }
+}

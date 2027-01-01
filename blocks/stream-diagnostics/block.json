@@ -1,0 +1,32 @@
+{
+  "name": "Stream diagnostics",
+  "side": "frontend",
+  "category": "Telemetry",
+  "summary": "Measures how live values reach the browser (gaps, burst sizes, age, frame rate) and sends the figures to the run's log.",
+  "inputs": [
+    {
+      "id": "data",
+      "label": "Live values",
+      "type": "stream",
+      "help": "The live telemetry to measure",
+      "many": true
+    }
+  ],
+  "params": [
+    {
+      "key": "channel",
+      "label": "Channel",
+      "type": "text",
+      "default": "joints",
+      "help": "Only items of this channel; empty = all"
+    },
+    {
+      "key": "period",
+      "label": "Report every (s)",
+      "type": "number",
+      "default": 5,
+      "min": 1,
+      "max": 60
+    }
+  ]
+}
