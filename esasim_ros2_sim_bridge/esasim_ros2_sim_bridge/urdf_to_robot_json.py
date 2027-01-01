@@ -6,6 +6,11 @@ The model has the URDF's joints as a tree (each hangs on the joint that moves it
 and, for each link, the triangles of its <visual> shapes (of its <collision> shapes when it
 has none) in the link's own frame: boxes, cylinders, spheres, and .stl / .obj meshes. Metres
 and radians, as in the URDF. Warnings go to stderr.
+
+A robot whose root link is not named "world" moves freely, and the view only moves joints: the
+model gets six joints before the root link, BASE_JOINTS, for the root link's place (m) and its
+yaw, pitch and roll (rad). joint_states_jsonl sends them with the robot's own joints. A root
+link named "world" is fixed where the robot stands, as in the simulator.
 """
 import json
 import math
@@ -15,6 +20,10 @@ import sys
 import xml.etree.ElementTree as ET
 
 DEFAULT_COLOR = '#b4b9c0'
+# (name, type, axis): the root link's pose is T(x) T(y) T(z) Rz(yaw) Ry(pitch) Rx(roll).
+BASE_JOINTS = (('base:x', 'prismatic', [1, 0, 0]), ('base:y', 'prismatic', [0, 1, 0]), ('base:z', 'prismatic', [0, 0, 1]),
+               ('base:yaw', 'continuous', [0, 0, 1]), ('base:pitch', 'continuous', [0, 1, 0]),
+               ('base:roll', 'continuous', [1, 0, 0]))
 
 
 def floats(text, default):
@@ -173,7 +182,15 @@ def convert(urdf_xml, urdf_dir='.'):
     if len(roots) != 1:
         raise ValueError('the URDF has %d root links, not one' % len(roots))
 
-    out_joints, out_links = [], [link_parts(links[roots[0]], materials, urdf_dir, warnings)]
+    root_parts = link_parts(links[roots[0]], materials, urdf_dir, warnings)
+    out_joints, out_links, root_joint = [], [root_parts], 'base'
+    if roots[0] != 'world':
+        # The root link's shapes go with the last of the base joints, and nothing stays at the base.
+        parent = 'base'
+        for name, kind, axis in BASE_JOINTS:
+            out_joints.append({'name': name, 'parent': parent, 'type': kind, 'xyz': [0, 0, 0], 'rpy': [0, 0, 0], 'axis': axis})
+            parent = name
+        out_links, root_joint = [{}] * len(BASE_JOINTS) + [root_parts], parent
 
     def descend(parent_link, parent_joint):
         for joint in joints:
@@ -194,7 +211,7 @@ def convert(urdf_xml, urdf_dir='.'):
             out_links.append(link_parts(links[child], materials, urdf_dir, warnings))
             descend(child, joint.get('name'))
 
-    descend(roots[0], 'base')
+    descend(roots[0], root_joint)
     model = {'format': 'esasim.robot/1', 'name': robot.get('name', 'robot'), 'units': 'm', 'angle_units': 'rad',
              'joints': out_joints, 'links': out_links}
     return model, warnings

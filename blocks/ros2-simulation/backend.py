@@ -47,7 +47,7 @@ def stop(process):
 
 
 def topics_of(urdf_path):
-    """joint_states_topic and joint_commands_topic of the URDF's <ros2_control>, and each joint's command interface."""
+    """Of the URDF: joint_states_topic and joint_commands_topic of its <ros2_control>, each joint's command interface, and its root link."""
     robot = ET.parse(urdf_path).getroot()
     params = {p.get("name"): (p.text or "").strip() for p in robot.iterfind("ros2_control/hardware/param")}
     interfaces = {}
@@ -55,7 +55,9 @@ def topics_of(urdf_path):
         command = joint.find("command_interface")
         if command is not None:
             interfaces[joint.get("name")] = command.get("name")
-    return params.get("joint_states_topic", ""), params.get("joint_commands_topic", ""), interfaces
+    children = {j.find("child").get("link") for j in robot.iterfind("joint") if j.find("child") is not None}
+    roots = [link.get("name") for link in robot.iterfind("link") if link.get("name") not in children]
+    return params.get("joint_states_topic", ""), params.get("joint_commands_topic", ""), interfaces, (roots[0] if len(roots) == 1 else "")
 
 
 def commands_of(text, interfaces):
@@ -89,7 +91,7 @@ def run(ctx):
     if not urdfs:
         raise RuntimeError("No .urdf file in the URDF input")
     urdf = urdfs[0]
-    states_topic, commands_topic, interfaces = topics_of(str(urdf.path))
+    states_topic, commands_topic, interfaces, root_link = topics_of(str(urdf.path))
     if not states_topic:
         raise RuntimeError(urdf.name + ": its <ros2_control><hardware> has no joint_states_topic param")
     commands = commands_of(ctx.params.get("commands"), interfaces)
@@ -97,6 +99,9 @@ def run(ctx):
         raise RuntimeError(urdf.name + ": its <ros2_control><hardware> has no joint_commands_topic param")
     seconds = float(ctx.params.get("seconds") or 30)
     name = str(ctx.params.get("name") or "robot")
+    pose = [float(v) for v in str(ctx.params.get("pose") or "0 0 0 0").replace(",", " ").split()]
+    if len(pose) != 4:
+        raise RuntimeError("Pose: four numbers, x y z yaw")
     env = ros_env(ctx)
     log_path = str(ctx.output("log", "simulator.log"))
     states_path = str(ctx.output("states", "joint_states.jsonl"))
@@ -111,7 +116,8 @@ def run(ctx):
             simulator = subprocess.Popen(ros_command(ctx, launch), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                          env=env, preexec_fn=own_group)
             spawned = subprocess.run(
-                ros_command(ctx, "ros2 run esasim_ros2_sim_bridge spawn_urdf %s %s --timeout 30" % (shlex.quote(str(urdf.path)), shlex.quote(name))),
+                ros_command(ctx, "ros2 run esasim_ros2_sim_bridge spawn_urdf %s %s %s --timeout 30"
+                            % (shlex.quote(str(urdf.path)), shlex.quote(name), " ".join(repr(v) for v in pose))),
                 capture_output=True, text=True, env=env, timeout=90)
             if spawned.returncode != 0:
                 log_tail(ctx, log_path)
@@ -119,8 +125,10 @@ def run(ctx):
             ctx.log("%s; ROS_DOMAIN_ID=%s; joint states on %s" % (spawned.stdout.strip(), env["ROS_DOMAIN_ID"], states_topic))
 
             reader = subprocess.Popen(
-                ros_command(ctx, "ros2 run esasim_ros2_sim_bridge joint_states_jsonl --ros-args -p topic:=%s -p rate:=%r"
-                            % (shlex.quote(states_topic), float(ctx.params.get("rate") or 30))),
+                ros_command(ctx, "ros2 run esasim_ros2_sim_bridge joint_states_jsonl --ros-args -p topic:=%s -p rate:=%r%s"
+                            % (shlex.quote(states_topic), float(ctx.params.get("rate") or 30),
+                               # A root link named "world" is fixed; any other moves, and the view is told where it is.
+                               "" if root_link == "world" else " -p entity:=" + shlex.quote(name))),
                 stdout=subprocess.PIPE, stderr=log, stdin=subprocess.DEVNULL, text=True, env=env, preexec_fn=own_group)
             lines = queue.Queue()
             threading.Thread(target=lambda: [lines.put(line) for line in reader.stdout], daemon=True).start()
@@ -155,11 +163,13 @@ def run(ctx):
                         ctx.log(line.rstrip())  # not one of the bridge's lines: something ROS printed
                         continue
                     ctx.telemetry(channel, data)
-                    states.write(json.dumps({"t": round(elapsed, 3), **data["joints"]}) + "\n")
+                    states.write(json.dumps({"t": round(elapsed, 3), "time": round(time.time(), 3), **data["joints"]}) + "\n")
                     sent += 1
                     if elapsed - last_progress >= 1.0:
                         last_progress = elapsed
                         ctx.progress(100 * elapsed / seconds, "%d s of %g" % (elapsed, seconds))
+                        for message in ctx.messages("diagnostics"):  # what a view measured: into the log
+                            ctx.log("view: " + json.dumps(message.get("data")))
             if sent == 0:
                 log_tail(ctx, log_path)
                 raise RuntimeError("No joint states came on " + states_topic)
