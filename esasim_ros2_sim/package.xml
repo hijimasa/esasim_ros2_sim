@@ -10,6 +10,7 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <exec_depend>esasim_ros2_sim_bringup</exec_depend>
   <exec_depend>esasim_ros2_sim_bridge</exec_depend>
+  <exec_depend>esasim_ros2_sim_examples</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

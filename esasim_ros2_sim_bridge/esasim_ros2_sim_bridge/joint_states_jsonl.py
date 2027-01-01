@@ -3,9 +3,10 @@
   ros2 run esasim_ros2_sim_bridge joint_states_jsonl --ros-args -p topic:=/robot/joint_states
       [-p entity:=<name in the simulator>] [-p rate:=30.0] [-p robot:=<name in the view>]
 
-Each line is {"channel": "joints", "data": {"joints": {"<name>": <position>}, "units": "rad"}}:
-the block that runs this node gives every line to ctx.telemetry(channel, data). The node itself
-knows nothing of EsaSim, so it runs in a terminal as well.
+Each line is {"channel": "joints", "stamp": <s>, "data": {"joints": {"<name>": <position>}, "units": "rad"}}:
+the block that runs this node gives channel and data to ctx.telemetry(channel, data). `stamp` is
+the time of the joint states (the simulation's time). The node itself knows nothing of EsaSim,
+so it runs in a terminal as well.
 
 With `entity`, the entity's pose is asked of the simulator (/get_entity_state of
 simulation_interfaces) and goes with the joints as the six base joints of the robot model
@@ -64,15 +65,15 @@ class JointStatesJsonl(Node):
         joints = dict(zip(msg.name, msg.position))
         if self._client is None:
             self._last_stamp = stamp
-            self._write(joints)
+            self._write(joints, stamp)
         elif self._pending is None and self._client.service_is_ready():
             # The pose is asked now and goes out with these joints, so a line is one moment.
             # A message that comes before the answer is left out.
             self._last_stamp = stamp
             self._pending = self._client.call_async(GetEntityState.Request(entity=self._entity))
-            self._pending.add_done_callback(lambda future: self._on_entity_state(future, joints))
+            self._pending.add_done_callback(lambda future: self._on_entity_state(future, joints, stamp))
 
-    def _on_entity_state(self, future, joints):
+    def _on_entity_state(self, future, joints, stamp):
         self._pending = None
         response = future.result()
         if response is None or response.result.result != response.result.RESULT_OK:
@@ -80,13 +81,13 @@ class JointStatesJsonl(Node):
         pose = response.state.pose
         for name, angle in zip(('base:yaw', 'base:pitch', 'base:roll'), yaw_pitch_roll(pose.orientation)):
             self._angles[name] = unwrapped(angle, self._angles.get(name))
-        self._write({'base:x': pose.position.x, 'base:y': pose.position.y, 'base:z': pose.position.z, **self._angles, **joints})
+        self._write({'base:x': pose.position.x, 'base:y': pose.position.y, 'base:z': pose.position.z, **self._angles, **joints}, stamp)
 
-    def _write(self, joints):
+    def _write(self, joints, stamp):
         data = {'joints': joints, 'units': 'rad'}
         if self._robot:
             data['robot'] = self._robot
-        sys.stdout.write(json.dumps({'channel': self._channel, 'data': data}) + '\n')
+        sys.stdout.write(json.dumps({'channel': self._channel, 'stamp': round(stamp, 6), 'data': data}) + '\n')
         sys.stdout.flush()
 
 

@@ -1,6 +1,8 @@
 # esasim_ros2_sim
 
-[EsaSim](https://esacode.com) のフローから ROS 2 のシミュレーションを動かすためのパッケージ群。
+[EsaSim](https://esacode.com) のフローから ROS 2 のシミュレーションを動かし、自分のノードを決めた条件で走らせて、
+記録と合否を残すためのパッケージ群。動かしながら調整する作業は手元の RViz やシミュレータの GUI で行い、
+ここにあるものは、できたものを繰り返し評価するのに使う。
 シミュレータとは [simulation_interfaces](https://github.com/ros-simulation/simulation_interfaces)
 とロボットのトピックだけでやり取りするので、バックエンドを替えても他の部分はそのまま使える。
 現在のバックエンドは [mujoco_ros2_sim](https://github.com/hijimasa/mujoco_ros2_sim)。
@@ -12,6 +14,7 @@
 | `esasim_ros2_sim` | メタパッケージ |
 | `esasim_ros2_sim_bringup` | シミュレータを起動する launch |
 | `esasim_ros2_sim_bridge` | EsaSim のブロックが起動するノード。ROS 2 のトピックを JSON 行として標準出力に出す |
+| `esasim_ros2_sim_examples` | 評価するノードの例。ローバーを目標地点まで走らせる `go_to_goal` と、その `cmd_vel` を車輪の指令にする `diff_drive_cmd_vel` |
 
 EsaSim のブロックのコードは `blocks/<ブロック名>/backend.py` に置く。EsaSim に登録したものと同じ内容で、
 ここが元。変えたら EsaSim 側のブロックも新しい版にする。
@@ -49,10 +52,11 @@ ros2 run esasim_ros2_sim_bridge joint_states_jsonl --ros-args \
 ```
 
 ```json
-{"channel": "joints", "data": {"joints": {"j1": 0.5, "j2": -1.0}, "units": "rad"}}
+{"channel": "joints", "stamp": 12.34, "data": {"joints": {"j1": 0.5, "j2": -1.0}, "units": "rad"}}
 ```
 
-ブロックはこの各行を `ctx.telemetry(channel, data)` に渡す。
+ブロックはこの各行の `channel` と `data` を `ctx.telemetry(channel, data)` に渡す。`stamp` は関節状態の時刻
+（シミュレーション時間、秒）で、ブロックは記録の時刻にこれを使う。
 
 `rate` は上限で、関節状態のメッセージを時刻で等間隔に間引く（50 Hz の元から `rate:=30.0` なら 25 Hz）。
 
@@ -80,14 +84,35 @@ echo '{"wheel_joint": {"velocity": 2.0}}' | \
 | ブロック | 内容 |
 |---|---|
 | `blocks/urdf-to-robot-model` | URDF → ロボットモデル。3D ビューにつなぐ |
-| `blocks/ros2-simulation` | シミュレータを起動して URDF をスポーンし、関節を指令して、関節角（動くロボットは姿勢も）を 3D ビューに流し、`joint_states.jsonl` に記録する |
+| `blocks/ros2-simulation` | シミュレータを起動して URDF をスポーンし、設定「Launch」のコマンドで評価するノードを起動して、シミュレーション時間で決めた秒数だけ動かす。関節角（動くロボットは姿勢も）を `joint_states.jsonl` に記録し、その一部を 3D ビューに流す |
+| `blocks/evaluate-drive-to-goal` | 記録から、移動ロボットが目標に着いたか・時間内か・傾かなかったかを判定し、`metrics.json` と `path.csv` を出す |
 | `blocks/stream-diagnostics` | ビュー。ライブの値がブラウザに届く間隔や遅れを測り、実行のログに送る |
 
-上の 2 つはワーカーにこのワークスペースがビルドされている前提で、設定「Setup file」に `setup.bash` の場所を書く。
+`urdf-to-robot-model` と `ros2-simulation` はワーカーにこのワークスペースがビルドされている前提で、設定「Setup file」に `setup.bash` の場所を書く。
 ビューのコードは `blocks/<ブロック名>/frontend.js`。
 
 ライブの表示は、ワーカーから EsaSim への通信が遅れると、止まってからまとめて進む（10 秒以上遅れることがある）。
 動きを確かめるときは記録のほうを見る。
+
+### 例: ローバーを目標地点まで走らせて評価する
+
+`ros2-simulation` の設定:
+
+| 設定 | 値 |
+|---|---|
+| Launch | `ros2 launch esasim_ros2_sim_examples rover_go_to_goal.launch.py goal_x:=3.0 goal_y:=2.0` |
+| Seconds it runs | 25 |
+| Entity name | rover（URDF は `mujoco_ros2_sim_tests/test/urdf/rover.urdf`） |
+
+その「Joint states」を `evaluate-drive-to-goal`（Goal `3 2`、Tolerance 0.1、Time limit 20）につなぐ。
+自分のノードを評価するときは、Launch を自分の launch に替える。ノードには `use_sim_time:=true` を付ける。
+
+知っておくこと:
+
+- 記録の時刻 `t` は記録を始めたときが 0 で、ノードが立ち上がる前から数えている。立ち上がりにかかる時間は実行ごとに違う
+  （例で 0.2〜1.1 秒）ので、`evaluate-drive-to-goal` は到達時間をロボットが動き始めたときから測る（`start_delay_s` が動き始めるまでの時間）。
+- シミュレータはノードの応答を待たずに進むので、同じ条件でも結果は少しずつ違う。例のローバーでは到達時間の差は 0.1 秒以内で、
+  「Real-time factor」を 4 にしても変わらなかった。ノードの処理が重い場合や、もっと速くした場合は確かめていない。
 
 ## ライセンス
 

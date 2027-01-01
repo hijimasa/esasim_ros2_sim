@@ -98,6 +98,9 @@ def run(ctx):
     if commands and not commands_topic:
         raise RuntimeError(urdf.name + ": its <ros2_control><hardware> has no joint_commands_topic param")
     seconds = float(ctx.params.get("seconds") or 30)
+    factor = float(ctx.params.get("realtime_factor") or 1.0)
+    live_period = 1.0 / max(0.1, float(ctx.params.get("live_rate") or 5))
+    nodes_command = str(ctx.params.get("launch") or "").strip()
     name = str(ctx.params.get("name") or "robot")
     pose = [float(v) for v in str(ctx.params.get("pose") or "0 0 0 0").replace(",", " ").split()]
     if len(pose) != 4:
@@ -106,10 +109,10 @@ def run(ctx):
     log_path = str(ctx.output("log", "simulator.log"))
     states_path = str(ctx.output("states", "joint_states.jsonl"))
 
-    launch = "ros2 launch esasim_ros2_sim_bringup sim.launch.py realtime_factor:=%g" % float(ctx.params.get("realtime_factor") or 1.0)
+    launch = "ros2 launch esasim_ros2_sim_bringup sim.launch.py realtime_factor:=%g" % factor
     if ctx.params.get("world"):
         launch += " world:=" + shlex.quote(os.path.expanduser(str(ctx.params["world"])))
-    simulator = reader = commander = None
+    simulator = reader = commander = nodes = None
     try:
         with open(log_path, "w") as log:
             ctx.progress(0, "starting the simulator")
@@ -140,12 +143,26 @@ def run(ctx):
                 commander.stdin.flush()
                 ctx.log("commands on %s: %s" % (commands_topic, json.dumps(commands)))
 
-            start, sent, last_progress = time.monotonic(), 0, 0.0
+            if nodes_command:
+                # The nodes under test: they start once the robot is there, and stop with the run.
+                ctx.log("nodes: " + nodes_command)
+                nodes = subprocess.Popen(ros_command(ctx, nodes_command), stdout=log, stderr=subprocess.STDOUT,
+                                         stdin=subprocess.DEVNULL, env=env, preexec_fn=own_group)
+
+            # The run is `seconds` long in the simulation's time (the stamps of the joint states);
+            # on the wall clock it may take a fraction of that, or more when the worker is slow.
+            start, recorded, sent, last_progress, last_live = time.monotonic(), 0, 0, 0.0, None
+            wall_limit = seconds / factor * 3 + 60
+            first_stamp, elapsed = None, 0.0
             with open(states_path, "w") as states:
-                while True:
-                    elapsed = time.monotonic() - start
-                    if elapsed >= seconds:
-                        break
+                while elapsed < seconds:
+                    wall = time.monotonic() - start
+                    if wall > wall_limit:
+                        log_tail(ctx, log_path)
+                        raise RuntimeError("The simulation reached %.1f s of %g in %d s: it is not advancing" % (elapsed, seconds, wall))
+                    if nodes is not None and nodes.poll() is not None:
+                        log_tail(ctx, log_path)
+                        raise RuntimeError("The nodes of the Launch setting stopped (exit code %s)" % nodes.returncode)
                     if simulator.poll() is not None:
                         log_tail(ctx, log_path)
                         raise RuntimeError("The simulator stopped by itself (exit code %s)" % simulator.returncode)
@@ -158,22 +175,33 @@ def run(ctx):
                         continue
                     try:
                         item = json.loads(line)
-                        channel, data = item["channel"], item["data"]
+                        channel, data, stamp = item["channel"], item["data"], float(item["stamp"])
                     except (ValueError, TypeError, KeyError):
                         ctx.log(line.rstrip())  # not one of the bridge's lines: something ROS printed
                         continue
-                    ctx.telemetry(channel, data)
-                    states.write(json.dumps({"t": round(elapsed, 3), "time": round(time.time(), 3), **data["joints"]}) + "\n")
-                    sent += 1
-                    if elapsed - last_progress >= 1.0:
-                        last_progress = elapsed
+                    if first_stamp is None:
+                        first_stamp = stamp
+                    elapsed = stamp - first_stamp
+                    states.write(json.dumps({"t": round(elapsed, 4), **data["joints"]}) + "\n")
+                    recorded += 1
+                    # Every state is recorded; the views get a few a second, which is all a live
+                    # view is good for (they reach the browser late and in batches).
+                    if last_live is None or elapsed - last_live >= live_period - 1e-6:
+                        last_live = elapsed
+                        ctx.telemetry(channel, data)
+                        sent += 1
+                    if wall - last_progress >= 2.0:
+                        last_progress = wall
                         ctx.progress(100 * elapsed / seconds, "%d s of %g" % (elapsed, seconds))
                         for message in ctx.messages("diagnostics"):  # what a view measured: into the log
                             ctx.log("view: " + json.dumps(message.get("data")))
-            if sent == 0:
+            if recorded == 0:
                 log_tail(ctx, log_path)
                 raise RuntimeError("No joint states came on " + states_topic)
-            ctx.log("%d joint states sent in %g s" % (sent, seconds))
+            wall = time.monotonic() - start
+            ctx.log("%d joint states recorded over %.1f s of simulation in %.1f s (%.2f times real time); %d sent live"
+                    % (recorded, elapsed, wall, elapsed / wall if wall else 0, sent))
+            return {"seconds": round(elapsed, 3), "wall_seconds": round(wall, 1), "states": recorded}
     finally:
-        for process in (commander, reader, simulator):
+        for process in (nodes, commander, reader, simulator):
             stop(process)
