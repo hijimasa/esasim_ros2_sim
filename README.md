@@ -86,6 +86,7 @@ echo '{"wheel_joint": {"velocity": 2.0}}' | \
 | `blocks/urdf-to-robot-model` | URDF → ロボットモデル。3D ビューにつなぐ |
 | `blocks/ros2-simulation` | シミュレータを起動して URDF をスポーンし、設定「Launch」のコマンドで評価するノードを起動して、シミュレーション時間で決めた秒数だけ動かす。関節角（動くロボットは姿勢も）を `joint_states.jsonl` に記録し、その一部を 3D ビューに流す |
 | `blocks/evaluate-drive-to-goal` | 記録から、移動ロボットが目標に着いたか・時間内か・傾かなかったかを判定し、`metrics.json`・`results.csv`・`path.csv` を出す |
+| `blocks/robot-states-to-3d-scene` | ロボットモデルと記録から、実行後に再生できる 3D シーン（`scene.json` とリンクごとの GLB）を作る。3D ビューと Render につなぐ |
 | `blocks/stream-diagnostics` | ビュー。ライブの値がブラウザに届く間隔や遅れを測り、実行のログに送る |
 
 `urdf-to-robot-model` と `ros2-simulation` はワーカーにこのワークスペースがビルドされている前提で、設定「Setup file」に `setup.bash` の場所を書く。
@@ -127,6 +128,20 @@ far       goal_x=9  goal_y=0
   （例で 0.2〜1.1 秒）ので、`evaluate-drive-to-goal` は到達時間をロボットが動き始めたときから測る（`start_delay_s` が動き始めるまでの時間）。
 - シミュレータはノードの応答を待たずに進むので、同じ条件でも結果は少しずつ違う。例のローバーでは到達時間の差は 0.1 秒以内で、
   「Real-time factor」を 4 にしても変わらなかった。ノードの処理が重い場合や、もっと速くした場合は確かめていない。
+
+### 実行後の再生
+
+ライブの表示は遅れることがあるので、走行の確認は実行後の再生で行う。
+`robot-states-to-3d-scene` に、`urdf-to-robot-model` のモデル、`ros2-simulation` の States、（あれば）評価の Results をつなぐ。
+
+- 記録の関節角からリンクごとの位置と向きを計算するので、車輪や腕も動く。`.jsonl` 1 つが 1 つの run になり、
+  Scenarios を使った場合は 3D ビューの run の一覧でシナリオを選べる。Results をつなぐと合否（✓/✗）が付く
+- 箱・円柱・球でできたリンクは、ビュー自身の図形で描く（ファイルの読み込みを待たない）。メッシュのリンクだけが GLB になる。
+  GLB を使うシーンでは、3D ビューはファイルがワーカーから届くまで仮の箱を描く
+- Marker に `{goal_x} {goal_y}` と書くと、その位置の床に円を描く
+- Scene を EsaSim の「3D view」につなぐとブラウザで再生できる（再生・一時停止・速度・時刻のスライダー）。
+  「Render」につなぐとワーカー上で run ごとの動画（MP4）になり、「Video」ビューで見られる
+  （640×360・10 fps・2 倍速で、25 秒 × 5 シナリオが約 40 秒）
 
 ## ライセンス
 

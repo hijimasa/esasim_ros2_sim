@@ -162,7 +162,14 @@ def link_parts(link, materials, urdf_dir, warnings):
         if material is not None:
             rgba = material.find('color')
             color = hex_color(floats(rgba.get('rgba'), [])) if rgba is not None else materials.get(material.get('name'), color)
-        parts.append({'v': [round(c, 5) for vertex in placed(v, xyz, rpy) for c in vertex], 'f': f, 'color': color})
+        part = {'v': [round(c, 5) for vertex in placed(v, xyz, rpy) for c in vertex], 'f': f, 'color': color}
+        primitive = geometry[0]
+        if primitive.tag in ('box', 'cylinder', 'sphere'):
+            # What the mesh was made from, for readers that draw simple shapes themselves.
+            part['shape'] = dict({'type': primitive.tag, 'xyz': xyz, 'rpy': rpy},
+                                 **{k: floats(primitive.get(k), []) if k == 'size' else float(primitive.get(k))
+                                    for k in ('size', 'radius', 'length') if primitive.get(k) is not None})
+        parts.append(part)
     return {'parts': parts} if parts else {}
 
 
