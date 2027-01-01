@@ -74,6 +74,9 @@ ros2 run esasim_ros2_sim_bridge urdf_to_robot_json <robot.urdf> <out.robot.json>
 # URDF を /spawn_entity でスポーンする（シミュレータの起動を待つ）
 ros2 run esasim_ros2_sim_bridge spawn_urdf <robot.urdf> <name> [x y z yaw]
 
+# 一時停止中のシミュレータを、ROS のグラフが落ち着いたら動かす
+ros2 run esasim_ros2_sim_bridge play_when_ready --expect-change --settle 2
+
 # 標準入力の JSON 行を関節指令として出し続ける
 echo '{"wheel_joint": {"velocity": 2.0}}' | \
     ros2 run esasim_ros2_sim_bridge joint_commands_stdin --ros-args -p topic:=/robot/joint_command
@@ -124,10 +127,19 @@ far       goal_x=9  goal_y=0
 
 知っておくこと:
 
-- 記録の時刻 `t` は記録を始めたときが 0 で、ノードが立ち上がる前から数えている。立ち上がりにかかる時間は実行ごとに違う
-  （例で 0.2〜1.1 秒）ので、`evaluate-drive-to-goal` は到達時間をロボットが動き始めたときから測る（`start_delay_s` が動き始めるまでの時間）。
+- 記録の時刻 `t` はシミュレーションが動き出したときが 0。ノードはその前に立ち上がっている（下の「走行の始まり方」）ので、
+  `evaluate-drive-to-goal` の `start_delay_s`（ロボットが動き始めるまでの時間）は例で 0.04 秒になる。到達時間はそこから測る。
 - シミュレータはノードの応答を待たずに進むので、同じ条件でも結果は少しずつ違う。例のローバーでは到達時間の差は 0.1 秒以内で、
   「Real-time factor」を 4 にしても変わらなかった。ノードの処理が重い場合や、もっと速くした場合は確かめていない。
+
+### 走行の始まり方
+
+シミュレータは一時停止で起動し、ロボットのスポーン、設定「Launch」のノード、記録（rosbag）の準備が済んでから動き出す。
+ノードの起動にかかる時間が結果や記録に入らず、Real-time factor を変えても同じ状態から走り始める。
+
+- 「準備が済んだ」は、ROS のグラフ（ノード・トピック・発行者・購読者）が設定「Quiet time before the start」（既定 2 秒）の間
+  変わらず、記録するトピックを rosbag が購読していること。`esasim_ros2_sim_bridge` の `play_when_ready` が見張って `/set_simulation_state` を呼ぶ
+- 起動の遅いノードでは、この時間を長くする。32 秒（この時間 + 30 秒）たっても落ち着かないときは、ログに理由を書いて動かし始める
 
 ### rosbag の記録
 
@@ -135,8 +147,7 @@ far       goal_x=9  goal_y=0
 （`all` ですべて、または `/rover/cmd_vel /rover/ground_truth /clock` のように名前を並べる。空なら記録しない）。
 
 - 出力「Bags」に rosbag2 のフォルダ（`metadata.yaml` と `.mcap`）ができる。1 回だけなら `rosbag/`、Scenarios を使うとシナリオごとに `<名前>/`
-- 時刻はシミュレーション時間（`--use-sim-time`）。記録はロボットをスポーンする前から始まるので、
-  `joint_states.jsonl` の t = 0（最初の関節状態）より少し前から入っている
+- 時刻はシミュレーション時間（`--use-sim-time`）。記録はシミュレーションが動き出す前から始まっているので、走行の最初から入る
 - ワーカーの ROS 2 に `ros2 bag`（rosbag2）と mcap のストレージが必要
 
 ### 実行後の再生

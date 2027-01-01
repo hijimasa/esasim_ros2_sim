@@ -19,6 +19,7 @@ setup(
     entry_points={
         'console_scripts': [
             'joint_commands_stdin = esasim_ros2_sim_bridge.joint_commands_stdin:main',
+            'play_when_ready = esasim_ros2_sim_bridge.play_when_ready:main',
             'joint_states_jsonl = esasim_ros2_sim_bridge.joint_states_jsonl:main',
             'spawn_urdf = esasim_ros2_sim_bridge.spawn_urdf:main',
             'urdf_to_robot_json = esasim_ros2_sim_bridge.urdf_to_robot_json:main',

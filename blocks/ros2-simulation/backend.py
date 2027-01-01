@@ -191,10 +191,13 @@ def run_scenario(ctx, params, urdf, log_path, states_path, progress, bag_path):
     env = ros_env(ctx)
     record = bag_command(params.get("record"), bag_path)
 
-    launch = "ros2 launch esasim_ros2_sim_bringup sim.launch.py realtime_factor:=%g" % factor
+    # The simulator starts paused and plays once the nodes and the recorder are ready, so that every
+    # run starts the same way: nothing of it is missed, whatever the time the nodes take to start.
+    settle = float(params.get("settle") if params.get("settle") not in (None, "") else 2.0)
+    launch = "ros2 launch esasim_ros2_sim_bringup sim.launch.py start_paused:=true realtime_factor:=%g" % factor
     if params.get("world"):
         launch += " world:=" + shlex.quote(os.path.expanduser(str(params["world"])))
-    simulator = reader = commander = nodes = recorder = None
+    simulator = reader = commander = nodes = recorder = player = None
     try:
         with open(log_path, "w") as log:
             progress(0, "starting the simulator")
@@ -229,11 +232,27 @@ def run_scenario(ctx, params, urdf, log_path, states_path, progress, bag_path):
                 commander.stdin.flush()
                 ctx.log("commands on %s: %s" % (commands_topic, json.dumps(commands)))
 
+            # Watches the ROS graph from before the nodes start until it is quiet, then sets the simulator playing.
+            recorded = " --recorded " + " ".join(shlex.quote(w) for w in str(params.get("record")).replace(",", " ").split()) if record else ""
+            player = subprocess.Popen(
+                ros_command(ctx, "ros2 run esasim_ros2_sim_bridge play_when_ready --settle %r --timeout %r%s%s"
+                            % (settle, settle + 30.0, " --expect-change" if nodes_command else "", recorded)),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, env=env, preexec_fn=own_group)
+            if player.stdout.readline().strip() != "watching":
+                raise RuntimeError((player.stderr.read().strip().splitlines() or ["play_when_ready failed"])[-1])
             if nodes_command:
                 # The nodes under test: they start once the robot is there, and stop with the run.
                 ctx.log("nodes: " + nodes_command)
                 nodes = subprocess.Popen(ros_command(ctx, nodes_command), stdout=log, stderr=subprocess.STDOUT,
                                          stdin=subprocess.DEVNULL, env=env, preexec_fn=own_group)
+            progress(0, "waiting for the nodes")
+            played, problems = player.communicate(timeout=settle + 90)
+            for line in problems.strip().splitlines():
+                ctx.log(line)
+            if player.returncode != 0:
+                log_tail(ctx, log_path)
+                raise RuntimeError((problems.strip().splitlines() or ["play_when_ready failed"])[-1])
+            ctx.log(played.strip())
 
             # The run is `seconds` long in the simulation's time (the stamps of the joint states);
             # on the wall clock it may take a fraction of that, or more when the worker is slow.
@@ -290,6 +309,7 @@ def run_scenario(ctx, params, urdf, log_path, states_path, progress, bag_path):
             return {"seconds": round(elapsed, 3), "wall_seconds": round(wall, 1), "states": recorded}
     finally:
         # The recorder stops first (on SIGINT it closes the bag and writes its metadata), the simulator last.
+        stop(player)
         stop(recorder)
         if recorder is not None:
             files = [os.path.join(bag_path, f) for f in os.listdir(bag_path)] if os.path.isdir(bag_path) else []
