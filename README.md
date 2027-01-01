@@ -85,7 +85,7 @@ echo '{"wheel_joint": {"velocity": 2.0}}' | \
 |---|---|
 | `blocks/urdf-to-robot-model` | URDF → ロボットモデル。3D ビューにつなぐ |
 | `blocks/ros2-simulation` | シミュレータを起動して URDF をスポーンし、設定「Launch」のコマンドで評価するノードを起動して、シミュレーション時間で決めた秒数だけ動かす。関節角（動くロボットは姿勢も）を `joint_states.jsonl` に記録し、その一部を 3D ビューに流す |
-| `blocks/evaluate-drive-to-goal` | 記録から、移動ロボットが目標に着いたか・時間内か・傾かなかったかを判定し、`metrics.json` と `path.csv` を出す |
+| `blocks/evaluate-drive-to-goal` | 記録から、移動ロボットが目標に着いたか・時間内か・傾かなかったかを判定し、`metrics.json`・`results.csv`・`path.csv` を出す |
 | `blocks/stream-diagnostics` | ビュー。ライブの値がブラウザに届く間隔や遅れを測り、実行のログに送る |
 
 `urdf-to-robot-model` と `ros2-simulation` はワーカーにこのワークスペースがビルドされている前提で、設定「Setup file」に `setup.bash` の場所を書く。
@@ -106,6 +106,20 @@ echo '{"wheel_joint": {"velocity": 2.0}}' | \
 
 その「Joint states」を `evaluate-drive-to-goal`（Goal `3 2`、Tolerance 0.1、Time limit 20）につなぐ。
 自分のノードを評価するときは、Launch を自分の launch に替える。ノードには `use_sim_time:=true` を付ける。
+
+条件を変えて繰り返すときは、`ros2-simulation` の設定「Scenarios」に 1 行 1 回で書く。行は名前と `key=value` の並び。
+
+```
+near      goal_x=1  goal_y=0
+turned    goal_x=3  goal_y=2 pose="0 0 0 3.14"
+far       goal_x=9  goal_y=0
+```
+
+- `seconds` `pose` `realtime_factor` `world` `launch` `commands` はその名前の設定を置き換える。
+- どの key も、Launch と Commands の `{key}` を埋める（Launch を `... goal_x:={goal_x} goal_y:={goal_y}` と書く）。
+- シナリオごとにシミュレータを起動し直して順に実行し、`<名前>.jsonl` と、各シナリオの値を書いた `scenarios.json` を出す。
+- `evaluate-drive-to-goal` の Goal にも `{goal_x} {goal_y}` と書ける。結果は 1 シナリオ 1 行の `results.csv` と、全体の `metrics.json`
+  （`passed` は全部合格で 1）。
 
 知っておくこと:
 

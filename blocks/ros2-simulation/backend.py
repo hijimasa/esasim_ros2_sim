@@ -86,36 +86,92 @@ def log_tail(ctx, path, lines=40):
         pass
 
 
+SCENARIO_SETTINGS = ("seconds", "pose", "realtime_factor", "world", "commands", "launch")
+
+
+def scenarios_of(text):
+    """The Scenarios setting, "name key=value key=value" per line, as [(name, {key: value})]."""
+    scenarios = []
+    for line in str(text or "").splitlines():
+        words = shlex.split(line, comments=True)
+        if not words:
+            continue
+        name, values = words[0].rstrip(":"), {}
+        if "=" in name or not name.replace("-", "").replace("_", "").replace(".", "").isalnum():
+            raise RuntimeError("Scenarios: a line starts with the scenario's name (letters, digits, - _ .), not: " + line.strip())
+        if name in [n for n, _ in scenarios] or name == "scenarios":
+            raise RuntimeError("Scenarios: the name %s is used twice or is not allowed" % name)
+        for word in words[1:]:
+            key, eq, value = word.partition("=")
+            if not eq or not key:
+                raise RuntimeError("Scenarios: %s: key=value expected, not: %s" % (name, word))
+            values[key] = value
+        scenarios.append((name, values))
+    return scenarios
+
+
+def filled(text, values, what):
+    """`text` with each {key} replaced by the scenario's value."""
+    try:
+        return str(text or "").format(**values)
+    except (KeyError, IndexError, ValueError) as error:
+        raise RuntimeError("%s: %s has no value for %s (the scenario gives: %s)"
+                           % (what, text, error, ", ".join(sorted(values)) or "nothing"))
+
+
 def run(ctx):
     urdfs = [f for f in ctx.inputs.get("urdf", []) if f.name.lower().endswith(".urdf")]
     if not urdfs:
         raise RuntimeError("No .urdf file in the URDF input")
     urdf = urdfs[0]
+    scenarios = scenarios_of(ctx.params.get("scenarios"))
+    if not scenarios:
+        return run_scenario(ctx, dict(ctx.params), urdf, str(ctx.output("log", "simulator.log")),
+                            str(ctx.output("states", "joint_states.jsonl")), lambda part, note: ctx.progress(100 * part, note))
+    # Each scenario is a run of its own, in a simulator started for it: the values of a line
+    # replace the block's settings of the same name, and fill the {key}s of Launch and Commands.
+    plans = []
+    for name, values in scenarios:
+        params = dict(ctx.params)
+        params.update({key: value for key, value in values.items() if key in SCENARIO_SETTINGS})
+        for key in ("launch", "commands"):
+            params[key] = filled(params.get(key), values, "Scenario %s, %s" % (name, key))
+        plans.append((name, values, params))
+    results = []
+    for i, (name, values, params) in enumerate(plans):
+        ctx.log("scenario %s (%d of %d): %s" % (name, i + 1, len(plans), " ".join("%s=%s" % kv for kv in values.items())))
+        result = run_scenario(ctx, params, urdf, str(ctx.output("log", name + ".log")), str(ctx.output("states", name + ".jsonl")),
+                              lambda part, note, i=i, name=name: ctx.progress(100 * (i + part) / len(plans), "%s: %s" % (name, note)))
+        results.append({"scenario": name, **values, **result})
+    # For the block that judges the recordings: what each one was run with.
+    ctx.write_json("states", "scenarios.json", {"scenarios": [{"name": name, "values": values} for name, values, _ in plans]})
+    return {"scenarios": results}
+
+
+def run_scenario(ctx, params, urdf, log_path, states_path, progress):
     states_topic, commands_topic, interfaces, root_link = topics_of(str(urdf.path))
     if not states_topic:
         raise RuntimeError(urdf.name + ": its <ros2_control><hardware> has no joint_states_topic param")
-    commands = commands_of(ctx.params.get("commands"), interfaces)
+    commands = commands_of(params.get("commands"), interfaces)
     if commands and not commands_topic:
         raise RuntimeError(urdf.name + ": its <ros2_control><hardware> has no joint_commands_topic param")
-    seconds = float(ctx.params.get("seconds") or 30)
-    factor = float(ctx.params.get("realtime_factor") or 1.0)
-    live_period = 1.0 / max(0.1, float(ctx.params.get("live_rate") or 5))
-    nodes_command = str(ctx.params.get("launch") or "").strip()
-    name = str(ctx.params.get("name") or "robot")
-    pose = [float(v) for v in str(ctx.params.get("pose") or "0 0 0 0").replace(",", " ").split()]
+    seconds = float(params.get("seconds") or 30)
+    factor = float(params.get("realtime_factor") or 1.0)
+    live_period = 1.0 / max(0.1, float(params.get("live_rate") or 5))
+    nodes_command = str(params.get("launch") or "").strip()
+    name = str(params.get("name") or "robot")
+    pose = [float(v) for v in str(params.get("pose") or "0 0 0 0").replace(",", " ").split()]
     if len(pose) != 4:
         raise RuntimeError("Pose: four numbers, x y z yaw")
     env = ros_env(ctx)
-    log_path = str(ctx.output("log", "simulator.log"))
-    states_path = str(ctx.output("states", "joint_states.jsonl"))
 
     launch = "ros2 launch esasim_ros2_sim_bringup sim.launch.py realtime_factor:=%g" % factor
-    if ctx.params.get("world"):
-        launch += " world:=" + shlex.quote(os.path.expanduser(str(ctx.params["world"])))
+    if params.get("world"):
+        launch += " world:=" + shlex.quote(os.path.expanduser(str(params["world"])))
     simulator = reader = commander = nodes = None
     try:
         with open(log_path, "w") as log:
-            ctx.progress(0, "starting the simulator")
+            progress(0, "starting the simulator")
             simulator = subprocess.Popen(ros_command(ctx, launch), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                          env=env, preexec_fn=own_group)
             spawned = subprocess.run(
@@ -129,7 +185,7 @@ def run(ctx):
 
             reader = subprocess.Popen(
                 ros_command(ctx, "ros2 run esasim_ros2_sim_bridge joint_states_jsonl --ros-args -p topic:=%s -p rate:=%r%s"
-                            % (shlex.quote(states_topic), float(ctx.params.get("rate") or 30),
+                            % (shlex.quote(states_topic), float(params.get("rate") or 30),
                                # A root link named "world" is fixed; any other moves, and the view is told where it is.
                                "" if root_link == "world" else " -p entity:=" + shlex.quote(name))),
                 stdout=subprocess.PIPE, stderr=log, stdin=subprocess.DEVNULL, text=True, env=env, preexec_fn=own_group)
@@ -192,7 +248,7 @@ def run(ctx):
                         sent += 1
                     if wall - last_progress >= 2.0:
                         last_progress = wall
-                        ctx.progress(100 * elapsed / seconds, "%d s of %g" % (elapsed, seconds))
+                        progress(elapsed / seconds, "%d s of %g" % (elapsed, seconds))
                         for message in ctx.messages("diagnostics"):  # what a view measured: into the log
                             ctx.log("view: " + json.dumps(message.get("data")))
             if recorded == 0:
