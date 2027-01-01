@@ -99,8 +99,8 @@ def linear(hex_color):
 
 
 def write_glb(path, parts, scale):
-    """The parts of one link ({v, f, color}, z up) as a GLB file (y up, metres). Returns the middle of its
-    bounding box in the link's own axes: views centre a model on it."""
+    """The parts of one link ({v, f, color}, z up) as a GLB file (y up, metres). Returns the middle and the
+    size of its bounding box in the link's own axes: views centre a model on it."""
     chunks, views, accessors, primitives, materials = b"", [], [], [], []
     lo, hi = [math.inf] * 3, [-math.inf] * 3
 
@@ -128,7 +128,7 @@ def write_glb(path, parts, scale):
         primitives.append({"attributes": {"POSITION": len(accessors) - 2}, "indices": len(accessors) - 1,
                            "material": len(materials) - 1})
     if not primitives:
-        return None
+        return None, None
     doc = {"asset": {"version": "2.0", "generator": "esasim_ros2_sim"}, "scene": 0, "scenes": [{"nodes": [0]}],
            "nodes": [{"mesh": 0}], "meshes": [{"primitives": primitives}], "materials": materials,
            "accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": len(chunks)}]}
@@ -138,7 +138,7 @@ def write_glb(path, parts, scale):
         out.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(text) + 8 + len(chunks)))
         out.write(struct.pack("<I4s", len(text), b"JSON") + text)
         out.write(struct.pack("<I4s", len(chunks), b"BIN\0") + chunks)
-    return [(a + b) / 2 for a, b in zip(lo, hi)]
+    return [(a + b) / 2 for a, b in zip(lo, hi)], [b - a for a, b in zip(lo, hi)]
 
 
 def shape_entity(shape, scale):
@@ -226,9 +226,12 @@ def run(ctx):
             entity["color"] = part.get("color") or "#b4b9c0"
             add(entity, i, from_rpy(part["shape"].get("rpy") or [0, 0, 0]), [c * robot.scale for c in part["shape"].get("xyz") or [0, 0, 0]])
         file = "%s_link%d.glb" % (safe, i)
-        centre = write_glb(ctx.output("scene", file), meshes, robot.scale) if meshes else None
+        centre, size = write_glb(ctx.output("scene", file), meshes, robot.scale) if meshes else (None, None)
         if centre is not None:
-            add({"model": file, "model_size": 0}, i, IDENTITY, centre)
+            # The 3D view draws the object's shape until the file has come from the worker: a box of the
+            # link's size, in its colour, so that the robot has its outline from the start.
+            add({"model": file, "model_size": 0, "shape": "box", "size": [max(d, 0.001) for d in size],
+                 "color": meshes[0].get("color") or "#b4b9c0"}, i, IDENTITY, centre)
     if not entities:
         raise RuntimeError("The robot model has no shapes to draw")
 
