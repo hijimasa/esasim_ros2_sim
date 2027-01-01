@@ -3,6 +3,7 @@ import json
 import os
 import queue
 import shlex
+import shutil
 import signal
 import subprocess
 import threading
@@ -86,6 +87,28 @@ def log_tail(ctx, path, lines=40):
         pass
 
 
+def bag_command(text, folder):
+    """The Record setting as a `ros2 bag record` command: "all", or topic names; empty: no recording."""
+    words = str(text or "").replace(",", " ").split()
+    if not words:
+        return ""
+    # The bag's times are the simulation's, like the recorded states.
+    command = "ros2 bag record --use-sim-time -o " + shlex.quote(folder)
+    if [w.lower() for w in words] == ["all"]:
+        return command + " --all-topics"
+    for word in words:
+        if not word.startswith("/"):
+            raise RuntimeError("Record: topic names start with / (or write all), not: " + word)
+    return command + " --topics " + " ".join(shlex.quote(w) for w in words)
+
+
+def bag_folder(ctx, name):
+    """Where a recording goes in the Bags output; `ros2 bag record` makes the folder itself."""
+    folder = os.path.join(os.path.dirname(str(ctx.output("bags", "x"))), name)
+    shutil.rmtree(folder, ignore_errors=True)
+    return folder
+
+
 SCENARIO_SETTINGS = ("seconds", "pose", "realtime_factor", "world", "commands", "launch")
 
 
@@ -127,7 +150,8 @@ def run(ctx):
     scenarios = scenarios_of(ctx.params.get("scenarios"))
     if not scenarios:
         return run_scenario(ctx, dict(ctx.params), urdf, str(ctx.output("log", "simulator.log")),
-                            str(ctx.output("states", "joint_states.jsonl")), lambda part, note: ctx.progress(100 * part, note))
+                            str(ctx.output("states", "joint_states.jsonl")), lambda part, note: ctx.progress(100 * part, note),
+                            bag_folder(ctx, "rosbag"))
     # Each scenario is a run of its own, in a simulator started for it: the values of a line
     # replace the block's settings of the same name, and fill the {key}s of Launch and Commands.
     plans = []
@@ -141,14 +165,15 @@ def run(ctx):
     for i, (name, values, params) in enumerate(plans):
         ctx.log("scenario %s (%d of %d): %s" % (name, i + 1, len(plans), " ".join("%s=%s" % kv for kv in values.items())))
         result = run_scenario(ctx, params, urdf, str(ctx.output("log", name + ".log")), str(ctx.output("states", name + ".jsonl")),
-                              lambda part, note, i=i, name=name: ctx.progress(100 * (i + part) / len(plans), "%s: %s" % (name, note)))
+                              lambda part, note, i=i, name=name: ctx.progress(100 * (i + part) / len(plans), "%s: %s" % (name, note)),
+                              bag_folder(ctx, name))
         results.append({"scenario": name, **values, **result})
     # For the block that judges the recordings: what each one was run with.
     ctx.write_json("states", "scenarios.json", {"scenarios": [{"name": name, "values": values} for name, values, _ in plans]})
     return {"scenarios": results}
 
 
-def run_scenario(ctx, params, urdf, log_path, states_path, progress):
+def run_scenario(ctx, params, urdf, log_path, states_path, progress, bag_path):
     states_topic, commands_topic, interfaces, root_link = topics_of(str(urdf.path))
     if not states_topic:
         raise RuntimeError(urdf.name + ": its <ros2_control><hardware> has no joint_states_topic param")
@@ -164,16 +189,21 @@ def run_scenario(ctx, params, urdf, log_path, states_path, progress):
     if len(pose) != 4:
         raise RuntimeError("Pose: four numbers, x y z yaw")
     env = ros_env(ctx)
+    record = bag_command(params.get("record"), bag_path)
 
     launch = "ros2 launch esasim_ros2_sim_bringup sim.launch.py realtime_factor:=%g" % factor
     if params.get("world"):
         launch += " world:=" + shlex.quote(os.path.expanduser(str(params["world"])))
-    simulator = reader = commander = nodes = None
+    simulator = reader = commander = nodes = recorder = None
     try:
         with open(log_path, "w") as log:
             progress(0, "starting the simulator")
             simulator = subprocess.Popen(ros_command(ctx, launch), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                          env=env, preexec_fn=own_group)
+            if record:
+                # Started before the robot is there, so that it is listening when the topics appear.
+                recorder = subprocess.Popen(ros_command(ctx, record), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                            env=env, preexec_fn=own_group)
             spawned = subprocess.run(
                 ros_command(ctx, "ros2 run esasim_ros2_sim_bridge spawn_urdf %s %s %s --timeout 30"
                             % (shlex.quote(str(urdf.path)), shlex.quote(name), " ".join(repr(v) for v in pose))),
@@ -259,5 +289,13 @@ def run_scenario(ctx, params, urdf, log_path, states_path, progress):
                     % (recorded, elapsed, wall, elapsed / wall if wall else 0, sent))
             return {"seconds": round(elapsed, 3), "wall_seconds": round(wall, 1), "states": recorded}
     finally:
+        # The recorder stops first (on SIGINT it closes the bag and writes its metadata), the simulator last.
+        stop(recorder)
+        if recorder is not None:
+            files = [os.path.join(bag_path, f) for f in os.listdir(bag_path)] if os.path.isdir(bag_path) else []
+            if any(f.endswith("metadata.yaml") for f in files):
+                ctx.log("rosbag: %s, %.1f MB" % (os.path.basename(bag_path), sum(os.path.getsize(f) for f in files) / 1e6))
+            else:
+                ctx.log("rosbag: the recording in %s is not complete (see the log)" % os.path.basename(bag_path))
         for process in (nodes, commander, reader, simulator):
             stop(process)

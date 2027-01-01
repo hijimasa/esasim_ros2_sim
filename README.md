@@ -84,7 +84,7 @@ echo '{"wheel_joint": {"velocity": 2.0}}' | \
 | ブロック | 内容 |
 |---|---|
 | `blocks/urdf-to-robot-model` | URDF → ロボットモデル。3D ビューにつなぐ |
-| `blocks/ros2-simulation` | シミュレータを起動して URDF をスポーンし、設定「Launch」のコマンドで評価するノードを起動して、シミュレーション時間で決めた秒数だけ動かす。関節角（動くロボットは姿勢も）を `joint_states.jsonl` に記録し、その一部を 3D ビューに流す |
+| `blocks/ros2-simulation` | シミュレータを起動して URDF をスポーンし、設定「Launch」のコマンドで評価するノードを起動して、シミュレーション時間で決めた秒数だけ動かす。関節角（動くロボットは姿勢も）を `joint_states.jsonl` に、設定「Record」があれば rosbag にも記録し、その一部を 3D ビューに流す |
 | `blocks/evaluate-drive-to-goal` | 記録から、移動ロボットが目標に着いたか・時間内か・傾かなかったかを判定し、`metrics.json`・`results.csv`・`path.csv` を出す |
 | `blocks/robot-states-to-3d-scene` | ロボットモデルと記録から、実行後に再生できる 3D シーン（`scene.json` とリンクごとの GLB）を作る。3D ビューと Render につなぐ |
 | `blocks/stream-diagnostics` | ビュー。ライブの値がブラウザに届く間隔や遅れを測り、実行のログに送る |
@@ -128,6 +128,16 @@ far       goal_x=9  goal_y=0
   （例で 0.2〜1.1 秒）ので、`evaluate-drive-to-goal` は到達時間をロボットが動き始めたときから測る（`start_delay_s` が動き始めるまでの時間）。
 - シミュレータはノードの応答を待たずに進むので、同じ条件でも結果は少しずつ違う。例のローバーでは到達時間の差は 0.1 秒以内で、
   「Real-time factor」を 4 にしても変わらなかった。ノードの処理が重い場合や、もっと速くした場合は確かめていない。
+
+### rosbag の記録
+
+`ros2-simulation` の設定「Record」にトピックを書くと、`ros2 bag record` でその実行を記録する
+（`all` ですべて、または `/rover/cmd_vel /rover/ground_truth /clock` のように名前を並べる。空なら記録しない）。
+
+- 出力「Bags」に rosbag2 のフォルダ（`metadata.yaml` と `.mcap`）ができる。1 回だけなら `rosbag/`、Scenarios を使うとシナリオごとに `<名前>/`
+- 時刻はシミュレーション時間（`--use-sim-time`）。記録はロボットをスポーンする前から始まるので、
+  `joint_states.jsonl` の t = 0（最初の関節状態）より少し前から入っている
+- ワーカーの ROS 2 に `ros2 bag`（rosbag2）と mcap のストレージが必要
 
 ### 実行後の再生
 
