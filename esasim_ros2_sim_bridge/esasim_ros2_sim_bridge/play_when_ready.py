@@ -1,6 +1,6 @@
 """Sets a paused simulator playing (/set_simulation_state) once the ROS graph has settled.
 
-  ros2 run esasim_ros2_sim_bridge play_when_ready [--expect-change] [--settle <s>] [--timeout <s>]
+  ros2 run esasim_ros2_sim_bridge play_when_ready [--expect-change] [--settle <s>] [--timeout <s>] [--no-play]
       [--recorded all | --recorded <topic> ...]
 
 For a run that starts the same way every time: the simulator waits, paused, while the nodes
@@ -11,6 +11,8 @@ topics, publishers, subscribers) for --settle seconds.
                    in the graph before counting the quiet time
   --recorded       topics a recorder (ros2 bag record) is to take: each one that has a
                    publisher must have a subscriber too; "all" means every topic
+
+  --no-play        only wait: something else moves the simulator then (step_sync)
 
 After --timeout seconds it plays anyway, and says so on stderr.
 """
@@ -41,6 +43,7 @@ def main():
     parser.add_argument('--settle', type=float, default=2.0, help='seconds the graph must stay as it is')
     parser.add_argument('--timeout', type=float, default=30.0, help='seconds after which it plays anyway')
     parser.add_argument('--recorded', nargs='*', default=[])
+    parser.add_argument('--no-play', action='store_true')
     arguments = parser.parse_args(rclpy.utilities.remove_ros_args(sys.argv)[1:])
 
     rclpy.init()
@@ -69,6 +72,9 @@ def main():
             print('play_when_ready: playing after %g s though %s' % (arguments.timeout, why), file=sys.stderr)
             break
 
+    if arguments.no_play:
+        print('ready after %.1f s: %d nodes, %d topics' % (time.monotonic() - start, len(last[0]), len(last[1])), flush=True)
+        return
     request = SetSimulationState.Request()
     request.state.state = SimulationState.STATE_PLAYING
     future = client.call_async(request)

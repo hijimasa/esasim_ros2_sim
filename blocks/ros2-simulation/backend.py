@@ -109,6 +109,7 @@ def bag_folder(ctx, name):
     return folder
 
 
+RECORDED_TOPIC = "/esasim_ros2_sim/recorded"  # the joint states bridge says here that a state is dealt with
 SCENARIO_SETTINGS = ("seconds", "pose", "realtime_factor", "world", "commands", "launch")
 
 
@@ -190,6 +191,11 @@ def run_scenario(ctx, params, urdf, log_path, states_path, progress, bag_path):
         raise RuntimeError("Pose: four numbers, x y z yaw")
     env = ros_env(ctx)
     record = bag_command(params.get("record"), bag_path)
+    # Lockstep: the simulator takes a step, then waits for the nodes' answer on these topics.
+    sync = str(params.get("sync") or "").replace(",", " ").split()
+    for topic in sync:
+        if not topic.startswith("/"):
+            raise RuntimeError("Lockstep: topic names start with /, not: " + topic)
 
     # The simulator starts paused and plays once the nodes and the recorder are ready, so that every
     # run starts the same way: nothing of it is missed, whatever the time the nodes take to start.
@@ -197,7 +203,7 @@ def run_scenario(ctx, params, urdf, log_path, states_path, progress, bag_path):
     launch = "ros2 launch esasim_ros2_sim_bringup sim.launch.py start_paused:=true realtime_factor:=%g" % factor
     if params.get("world"):
         launch += " world:=" + shlex.quote(os.path.expanduser(str(params["world"])))
-    simulator = reader = commander = nodes = recorder = player = None
+    simulator = reader = commander = nodes = recorder = player = stepper = None
     try:
         with open(log_path, "w") as log:
             progress(0, "starting the simulator")
@@ -217,8 +223,10 @@ def run_scenario(ctx, params, urdf, log_path, states_path, progress, bag_path):
             ctx.log("%s; ROS_DOMAIN_ID=%s; joint states on %s" % (spawned.stdout.strip(), env["ROS_DOMAIN_ID"], states_topic))
 
             reader = subprocess.Popen(
-                ros_command(ctx, "ros2 run esasim_ros2_sim_bridge joint_states_jsonl --ros-args -p topic:=%s -p rate:=%r%s"
+                ros_command(ctx, "ros2 run esasim_ros2_sim_bridge joint_states_jsonl --ros-args -p topic:=%s -p rate:=%r%s%s"
                             % (shlex.quote(states_topic), float(params.get("rate") or 30),
+                               # In lockstep, a step also waits until its state is recorded.
+                               " -p ack_topic:=" + RECORDED_TOPIC if sync else "",
                                # A root link named "world" is fixed; any other moves, and the view is told where it is.
                                "" if root_link == "world" else " -p entity:=" + shlex.quote(name))),
                 stdout=subprocess.PIPE, stderr=log, stdin=subprocess.DEVNULL, text=True, env=env, preexec_fn=own_group)
@@ -235,8 +243,9 @@ def run_scenario(ctx, params, urdf, log_path, states_path, progress, bag_path):
             # Watches the ROS graph from before the nodes start until it is quiet, then sets the simulator playing.
             recorded = " --recorded " + " ".join(shlex.quote(w) for w in str(params.get("record")).replace(",", " ").split()) if record else ""
             player = subprocess.Popen(
-                ros_command(ctx, "ros2 run esasim_ros2_sim_bridge play_when_ready --settle %r --timeout %r%s%s"
-                            % (settle, settle + 30.0, " --expect-change" if nodes_command else "", recorded)),
+                ros_command(ctx, "ros2 run esasim_ros2_sim_bridge play_when_ready --settle %r --timeout %r%s%s%s"
+                            % (settle, settle + 30.0, " --expect-change" if nodes_command else "", recorded,
+                               " --no-play" if sync else "")),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, env=env, preexec_fn=own_group)
             if player.stdout.readline().strip() != "watching":
                 raise RuntimeError((player.stderr.read().strip().splitlines() or ["play_when_ready failed"])[-1])
@@ -253,11 +262,18 @@ def run_scenario(ctx, params, urdf, log_path, states_path, progress, bag_path):
                 log_tail(ctx, log_path)
                 raise RuntimeError((problems.strip().splitlines() or ["play_when_ready failed"])[-1])
             ctx.log(played.strip())
+            if sync:
+                stepper = subprocess.Popen(
+                    ros_command(ctx, "ros2 run esasim_ros2_sim_bridge step_sync --steps %d --timeout %r --wait %s"
+                                % (max(1, int(float(params.get("sync_steps") or 1))), float(params.get("sync_timeout") or 1.0),
+                                   " ".join(shlex.quote(topic) for topic in sync + [RECORDED_TOPIC]))),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, env=env, preexec_fn=own_group)
+                ctx.log("lockstep with " + " ".join(sync))
 
             # The run is `seconds` long in the simulation's time (the stamps of the joint states);
             # on the wall clock it may take a fraction of that, or more when the worker is slow.
             start, recorded, sent, last_progress, last_live = time.monotonic(), 0, 0, 0.0, None
-            wall_limit = seconds / factor * 3 + 60
+            wall_limit = seconds * 10 + 60 if sync else seconds / factor * 3 + 60
             first_stamp, elapsed = None, 0.0
             with open(states_path, "w") as states:
                 while elapsed < seconds:
@@ -268,6 +284,9 @@ def run_scenario(ctx, params, urdf, log_path, states_path, progress, bag_path):
                     if nodes is not None and nodes.poll() is not None:
                         log_tail(ctx, log_path)
                         raise RuntimeError("The nodes of the Launch setting stopped (exit code %s)" % nodes.returncode)
+                    if stepper is not None and stepper.poll() is not None:
+                        log_tail(ctx, log_path)
+                        raise RuntimeError((stepper.stderr.read().strip().splitlines() or ["step_sync stopped"])[-1])
                     if simulator.poll() is not None:
                         log_tail(ctx, log_path)
                         raise RuntimeError("The simulator stopped by itself (exit code %s)" % simulator.returncode)
@@ -306,10 +325,21 @@ def run_scenario(ctx, params, urdf, log_path, states_path, progress, bag_path):
             wall = time.monotonic() - start
             ctx.log("%d joint states recorded over %.1f s of simulation in %.1f s (%.2f times real time); %d sent live"
                     % (recorded, elapsed, wall, elapsed / wall if wall else 0, sent))
-            return {"seconds": round(elapsed, 3), "wall_seconds": round(wall, 1), "states": recorded}
+            result = {"seconds": round(elapsed, 3), "wall_seconds": round(wall, 1), "states": recorded}
+            if stepper is not None:
+                # How the lockstep went: a step the nodes did not answer in time was not in step.
+                stop(stepper)
+                try:
+                    steps = json.loads(stepper.stdout.read().strip().splitlines()[-1])
+                    result.update(sync_cycles=steps["cycles"], sync_unanswered=steps["unanswered"])
+                    ctx.log("lockstep: %d cycles, %d without an answer in time" % (steps["cycles"], steps["unanswered"]))
+                except (ValueError, IndexError, KeyError):
+                    ctx.log("lockstep: no summary from step_sync")
+            return result
     finally:
         # The recorder stops first (on SIGINT it closes the bag and writes its metadata), the simulator last.
         stop(player)
+        stop(stepper)
         stop(recorder)
         if recorder is not None:
             files = [os.path.join(bag_path, f) for f in os.listdir(bag_path)] if os.path.isdir(bag_path) else []

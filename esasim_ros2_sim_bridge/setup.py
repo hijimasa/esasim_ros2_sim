@@ -22,6 +22,7 @@ setup(
             'play_when_ready = esasim_ros2_sim_bridge.play_when_ready:main',
             'joint_states_jsonl = esasim_ros2_sim_bridge.joint_states_jsonl:main',
             'spawn_urdf = esasim_ros2_sim_bridge.spawn_urdf:main',
+            'step_sync = esasim_ros2_sim_bridge.step_sync:main',
             'urdf_to_robot_json = esasim_ros2_sim_bridge.urdf_to_robot_json:main',
         ],
     },
