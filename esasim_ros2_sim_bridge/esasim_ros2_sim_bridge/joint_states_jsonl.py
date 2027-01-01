@@ -11,9 +11,10 @@ so it runs in a terminal as well.
 With `entity`, the entity's pose is asked of the simulator (/get_entity_state of
 simulation_interfaces) and goes with the joints as the six base joints of the robot model
 (urdf_to_robot_json: base:x ... base:roll), the angles not wrapped so that the view turns the
-short way between two lines. The pose is asked for every joint state as it comes, without
-waiting for the answer to the one before, and the lines go out in the order of the joint
-states: at several times real time the answers take longer than the states are apart.
+short way between two lines. The pose is asked as each joint state comes, and the answers,
+which carry the simulation's time, make a series of poses; a line gets the pose at the time of
+its joint state, between the two answers around it. So a line is one moment at any speed of
+the simulator, and an answer that is late or lost holds nothing up.
 """
 import collections
 import json
@@ -29,7 +30,10 @@ from sensor_msgs.msg import JointState
 from simulation_interfaces.srv import GetEntityState
 from std_msgs.msg import Empty
 
-QUEUE = 200  # joint states kept: those that wait for their pose, and those not yet read
+BASE = ('base:x', 'base:y', 'base:z', 'base:yaw', 'base:pitch', 'base:roll')
+QUEUE = 1000  # joint states kept: those that wait for their pose, and those not yet read
+ASKED = 8     # pose requests without an answer at most: more would only queue in the simulator
+FORGET = 2.0  # seconds after which a request without an answer is given up
 
 
 def yaw_pitch_roll(q):
@@ -58,7 +62,9 @@ class JointStatesJsonl(Node):
         self._entity = self.declare_parameter('entity', '').value
         self._last_stamp = None
         self._angles = {}
-        self._waiting = collections.deque()  # [joints, stamp, pose or None, answered], oldest first
+        self._waiting = collections.deque()  # (joints, stamp) that wait for a pose at their time, oldest first
+        self._poses = collections.deque()    # (stamp, [x, y, z, yaw, pitch, roll]) from the answers, oldest first
+        self._asked = collections.deque()    # (request, when) without an answer yet
         self._client = self.create_client(GetEntityState, 'get_entity_state') if self._entity else None
         # For a simulator stepped in lockstep (step_sync): an empty message here once each joint
         # state is dealt with (written with its pose, or left out), so that the next step waits for it.
@@ -89,33 +95,47 @@ class JointStatesJsonl(Node):
             self._last_stamp = stamp
             self._write(joints, stamp)
             self._done()
-        elif self._client.service_is_ready():
-            # The pose is asked now and goes out with these joints, so a line is one moment.
-            self._last_stamp = stamp
-            entry = [joints, stamp, None, False]
-            self._waiting.append(entry)
-            if len(self._waiting) > QUEUE:  # the simulator does not answer: the oldest is given up
-                self._waiting.popleft()
-                self._done()
-            future = self._client.call_async(GetEntityState.Request(entity=self._entity))
-            future.add_done_callback(lambda future: self._on_entity_state(future, entry))
         else:
-            self._done()
+            self._last_stamp = stamp
+            self._waiting.append((joints, stamp))
+            if len(self._waiting) > QUEUE:  # the simulator does not answer
+                self._waiting.popleft()
+            while self._asked and time.monotonic() - self._asked[0][1] > FORGET:
+                self._client.remove_pending_request(self._asked.popleft()[0])
+            if len(self._asked) < ASKED and self._client.service_is_ready():
+                future = self._client.call_async(GetEntityState.Request(entity=self._entity))
+                self._asked.append((future, time.monotonic()))
+                future.add_done_callback(lambda future: self._on_entity_state(future, stamp))
+            else:
+                self._done()
 
-    def _on_entity_state(self, future, entry):
+    def _on_entity_state(self, future, asked_at):
+        self._asked = collections.deque(a for a in self._asked if a[0] is not future)
         response = future.result()
         if response is not None and response.result.result == response.result.RESULT_OK:
-            entry[2] = response.state.pose
-        entry[3] = True
-        # In the order of the joint states, whatever the order of the answers.
-        while self._waiting and self._waiting[0][3]:
-            joints, stamp, pose, _ = self._waiting.popleft()
-            if pose is not None:
+            # The pose's own time; a simulator that gives none: the time of the joint state it was asked for.
+            at = response.state.header.stamp.sec + 1e-9 * response.state.header.stamp.nanosec or asked_at
+            if not self._poses or at > self._poses[-1][0]:
+                pose, angles = response.state.pose, []
                 for name, angle in zip(('base:yaw', 'base:pitch', 'base:roll'), yaw_pitch_roll(pose.orientation)):
                     self._angles[name] = unwrapped(angle, self._angles.get(name))
-                self._write({'base:x': pose.position.x, 'base:y': pose.position.y, 'base:z': pose.position.z,
-                             **self._angles, **joints}, stamp)
-            self._done()
+                    angles.append(self._angles[name])
+                self._poses.append((at, [pose.position.x, pose.position.y, pose.position.z] + angles))
+            self._write_ready()
+        self._done()
+
+    def _write_ready(self):
+        """The lines of the joint states whose time the poses have reached."""
+        while self._waiting and self._waiting[0][1] <= self._poses[-1][0] + 1e-9:
+            joints, stamp = self._waiting.popleft()
+            while len(self._poses) > 1 and self._poses[1][0] <= stamp + 1e-9:
+                self._poses.popleft()
+            (t0, p0), (t1, p1) = self._poses[0], self._poses[min(1, len(self._poses) - 1)]
+            if stamp <= t0 + 1e-9 or t1 <= t0:  # at a pose's time, or before the first one
+                pose = p0
+            else:
+                pose = [a + (b - a) * (stamp - t0) / (t1 - t0) for a, b in zip(p0, p1)]
+            self._write({**dict(zip(BASE, pose)), **joints}, stamp)
 
     def _done(self):
         if self._ack is not None:
